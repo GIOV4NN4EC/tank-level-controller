@@ -2,11 +2,11 @@
 
 Protótipo em Arduino que mede o nível de um reservatório por ultrassom, mostra o volume armazenado num display LCD e controla a vazão da bomba de enchimento por PWM, reduzindo-a progressivamente na aproximação do nível cheio.
 
-Projeto 2 da disciplina de Microcontroladores.
 
 **Grupo:** Giovanna Alves, Marta Mirely, Nicolas Almeida
+**Disciplina:** Microcontroladores
+**Professor:** Erick Barboza
 
----
 
 ## O problema
 
@@ -98,7 +98,6 @@ Todo o circuito é alimentado pela porta USB do Arduino.
 | D11 | LCD — pino 6 (Enable) |
 | D12 | LCD — pino 4 (RS) |
 
-O PWM está no pino 9 porque ele é atendido pelo Timer1. O Timer0, dos pinos 5 e 6, também mantém o `millis()`, e alterar sua frequência afetaria o escalonamento do programa.
 
 ### Display LCD
 
@@ -152,9 +151,6 @@ Meça a altura do sensor na montagem e mantenha pelo menos 4 cm de folga acima d
 3. Carregue o programa.
 4. Abra o Monitor Serial a **9600 baud** para acompanhar a telemetria.
 
-### Simulação
-
-O projeto foi desenvolvido e validado primeiro no Tinkercad. Na simulação, a ventoinha é representada por um motor CC e o MOSFET por um transistor NPN com 1 kΩ na base. Para variar o nível, clique no sensor ultrassônico durante a simulação e arraste o controle de distância.
 
 ### Comportamento esperado
 
@@ -168,13 +164,6 @@ O projeto foi desenvolvido e validado primeiro no Tinkercad. Na simulação, a v
 | 6 cm | 99% | 0 | 0% | vermelho piscando |
 | sem eco por 10 s | — | 0 | 0% | amarelo |
 
-### Exemplo de telemetria
-
-```
-Dist: 15.0 cm | Vol: 0.785 L | Nivel: 52 % | PWM: 255 | Duty: 100 % | OK
-```
-
----
 
 ## Estrutura do código
 
@@ -204,6 +193,3 @@ O `loop()` não usa `delay()`. Cada tarefa roda no seu período, comparando `mil
 
 - **O nível é simulado manualmente**, aproximando e afastando um anteparo do sensor. O volume é calculado a partir da posição do objeto.
 - **A ventoinha representa a bomba.** A variação de rotação mostra a resposta ao PWM, mas como o protótipo não movimenta água, a vazão não é medida.
-- **O enchimento não é automático.** A ventoinha não altera a posição do anteparo, portanto no protótipo o controle é em malha aberta. Comprovar que o sistema evita um transbordamento real exige um teste com bomba e reservatório.
-- **O PWM opera a cerca de 490 Hz**, frequência padrão do Arduino, o que produz um zumbido audível na ventoinha. Configurar o Timer1 para 25 kHz eliminaria o ruído.
-- O valor de `PWM_MIN` é provisório e deve ser confirmado em bancada, subindo o ciclo até a ventoinha girar de forma estável.
