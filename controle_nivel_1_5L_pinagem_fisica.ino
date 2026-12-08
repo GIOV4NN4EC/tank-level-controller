@@ -47,7 +47,7 @@ const int PWM_MAX = 255;
 const unsigned long RAMPA_MS = 2000;   // partida  da bomba em rampa, de 0 a 100% em 2 s
 
 // Sensor invalido so e declarado apos 10 s sem leitura valida, conforme a  tabela de sinalizacoes: 100 tentativas x 100 ms.                          
-const int INVALIDAS_PARA_FALHA = 100;
+const int INVALIDAS_PARA_FALHA = 100; //sao 100 leituras invalidas seguidas, uma a cada 100 ms.
 
 // PERIODOS DAS TAREFAS (escalonamento por millis, sem espera bloqueante)
 
@@ -64,43 +64,43 @@ int   pwmAtual    = 0;
 bool  leituraValida     = false;
 int   invalidasSeguidas = 0;
 
-float amostras[5];        // janela do filtro de mediana
-int   idxAmostra = 0;
+float amostras[5];        // janela com as 5 ultimas leituras validas, usada pelo filtro de mediana
+int   idxAmostra = 0;     // posicao onde a proxima leitura sera gravada na janela (0 a 4, circular)
 
-bool          emRampa = false;
-unsigned long tRampa  = 0;
-unsigned long tSensor = 0, tLcd = 0, tSerial = 0;
+bool          emRampa = false; // true enquanto a rampa de partida esta em andamento
+unsigned long tRampa  = 0; // instante (millis) em que a rampa comecou
+unsigned long tSensor = 0, tLcd = 0, tSerial = 0; // instante da ultima execucao de cada tarefa
 
 // LEITURA DO SENSOR
 // Os delayMicroseconds formam o pulso exigido pelo protocolo do HC-SR04:
 // somam 12 us e nao sao espera de temporizacao.
 // Retorna -1 quando nao ha eco dentro do timeout.
 float medirDistancia() { // manda um pulso de 10 us no pino trig e e o sensor responde com um pulso no ECHO cujaduração é o tempo de ida e volta do som.
-  digitalWrite(trigPin, LOW);
-  delayMicroseconds(2); //formam o pulso que o protocolo do sensor exige e somam 12 µs.
-  digitalWrite(trigPin, HIGH);
-  delayMicroseconds(10); // formam opulso que o protocolo do sensor exige e somam 12 µs.
-  digitalWrite(trigPin, LOW);
+  digitalWrite(trigPin, LOW); // garante o TRIG em nivel baixo antes do pulso
+  delayMicroseconds(2); // espera 2 us para estabilizar o nivel baixo
+  digitalWrite(trigPin, HIGH); // inicia o pulso de disparo
+  delayMicroseconds(10); // mantem o pulso por 10 us, como o HC-SR04 exige
+  digitalWrite(trigPin, LOW); //// encerra o pulso; o sensor emite o ultrassom
 
-  // limite de 30 000 µs (cerca de 5 m); se o eco não voltar nesse tempo, afunção devolve −1.
-  duracao = pulseIn(echoPin, HIGH, 30000); 
+  duracao = pulseIn(echoPin, HIGH, 30000); // mede quanto tempo o ECHO fica em nivel alto, em us;
+                                           // desiste apos 30 000 us (~5 m) e devolve 0
 
-  if (duracao == 0) return -1;          // sem eco
-  return duracao * 0.0343 / 2;          // 343 m/s, ida e volta
+  if (duracao == 0) return -1;          // sem eco dentro do limite: devolve -1 para sinalizar leitura invalida
+  return duracao * 0.0343 / 2;          // converte em cm: som a 343 m/s = 0,0343 cm/us; divide por 2 (ida e volta)
 }
 
 // FILTRO DE MEDIANA  - Rejeita leituras isoladas erradas sem o atraso que uma media introduziria.
 float medianaAmostras() { // guarda as cinco últimas leituras boas, ordena uma cópia e devolve a do meio
-  float c[5];
-  for (int i = 0; i < 5; i++) c[i] = amostras[i];
+  float c[5]; // copia local, para nao desordenar a janela original
+  for (int i = 0; i < 5; i++) c[i] = amostras[i]; //// copia as 5 amostras
 
-  for (int i = 1; i < 5; i++) {         // ordenacao por insercao
-    float v = c[i];
-    int j = i - 1;
-    while (j >= 0 && c[j] > v) { c[j + 1] = c[j]; j--; }
-    c[j + 1] = v;
+  for (int i = 1; i < 5; i++) {   // ordenacao por insercao: percorre a partir do 2o elemento
+    float v = c[i]; // valor que sera inserido na posicao certa
+    int j = i - 1;  // comeca a comparar com o elemento anterior
+    while (j >= 0 && c[j] > v) { c[j + 1] = c[j]; j--; } // desloca para a direita os maiores que v
+    c[j + 1] = v; // insere v na posicao encontrada
   }
-  return c[2];
+  return c[2]; // com 5 valores ordenados, o do meio (indice 2) e a mediana
 }
 
 /* 
@@ -111,32 +111,32 @@ float medianaAmostras() { // guarda as cinco últimas leituras boas, ordena uma 
    4- Converte: altura da agua = altura do sensor - distancia; volume = altura * area da base; percentual = volume / volume maximo * 100
  */
 void atualizaNivel() {
-  float d = medirDistancia();
+  float d = medirDistancia(); // faz uma leitura nova do sensor
 
-  bool valida = (d > 0) &&
-                (d >= DIST_CHEIO - MARGEM_CM) &&
-                (d <= DIST_VAZIO + MARGEM_CM);
+  bool valida = (d > 0) && // houve eco (medirDistancia nao devolveu -1)
+                (d >= DIST_CHEIO - MARGEM_CM) &&  // nao esta mais perto que o nivel cheio permite
+                (d <= DIST_VAZIO + MARGEM_CM); // nao esta mais longe que o fundo do reservatorio
 
-  if (!valida) {
-    invalidasSeguidas++;
-    if (invalidasSeguidas >= INVALIDAS_PARA_FALHA) leituraValida = false;
-    return;
+  if (!valida) { // leitura descartada:
+    invalidasSeguidas++; // soma mais uma invalida na sequencia
+    if (invalidasSeguidas >= INVALIDAS_PARA_FALHA) leituraValida = false; // 10 s seguidos: sensor em falha
+    return; //   sai sem alterar distancia, volume nem percentual
   }
 
-  invalidasSeguidas = 0;
-  leituraValida = true;
+  invalidasSeguidas = 0;  // leitura boa: zera a sequencia de invalidas
+  leituraValida = true;  // o sensor volta a ser considerado confiavel
 
-  amostras[idxAmostra] = d;
-  idxAmostra = (idxAmostra + 1) % 5;
-  distanciaCm = medianaAmostras();
+  amostras[idxAmostra] = d; // grava a leitura na janela da mediana
+  idxAmostra = (idxAmostra + 1) % 5;  // avanca a posicao; o % 5 volta a 0 depois do 4 (janela circular)
+  distanciaCm = medianaAmostras(); // a distancia usada pelo sistema eh a mediana, nao a leitura crua
 
-  float alturaAgua = ALTURA_SENSOR_CM - distanciaCm;
-  if (alturaAgua < 0) alturaAgua = 0;
+  float alturaAgua = ALTURA_SENSOR_CM - distanciaCm; // altura da coluna de agua = altura do sensor - distancia
+  if (alturaAgua < 0) alturaAgua = 0; // protege contra valor negativo por pequenos erros de medida
 
-  volumeL = alturaAgua * AREA_BASE_CM2 / 1000.0;
-  if (volumeL > VOLUME_MAX_L) volumeL = VOLUME_MAX_L;
+  volumeL = alturaAgua * AREA_BASE_CM2 / 1000.0; // volume = altura x area da base, em cm3; / 1000 converte para litros
+  if (volumeL > VOLUME_MAX_L) volumeL = VOLUME_MAX_L; // limita a capacidade maxima
 
-  percentual = volumeL / VOLUME_MAX_L * 100.0;
+  percentual = volumeL / VOLUME_MAX_L * 100.0; // nivel em percentual da capacidade
 }
 
 /* 
@@ -147,14 +147,16 @@ void atualizaNivel() {
      leitura invalida -> 0%, desligada
    */
 int calculaPWM() { // aplica a lei de controle e devolve o PWM alvo, de 0 a 255:
-  if (!leituraValida)              return 0;
-  if (percentual >= NIVEL_DESLIGA) return 0;
-  if (percentual <= NIVEL_PLENA)   return PWM_MAX;
+  if (!leituraValida)              return 0;  // sensor em falha: bomba desligada, nao se bombeia as cegas
+  if (percentual >= NIVEL_DESLIGA) return 0; // 97% ou mais: bomba desligada
+  if (percentual <= NIVEL_PLENA)   return PWM_MAX; // ate 85%: plena vazao
 
+  // Entre 85% e 97%: interpolacao linear de PWM_MAX (255) ate PWM_MIN (80).
+  // O map() so trabalha com inteiros; multiplicar por 10 preserva uma casa decimal.
   // O fator 10 preserva uma casa decimal, ja que map() trabalha com inteiros.
-  return (int) map((long)(percentual * 10),
-                   (long)(NIVEL_PLENA * 10), (long)(NIVEL_DESLIGA * 10),
-                   PWM_MAX, PWM_MIN);
+  return (int) map((long)(percentual * 10), // valor de entrada, ex.: 91,0% -> 910
+                   (long)(NIVEL_PLENA * 10), (long)(NIVEL_DESLIGA * 10), // faixa de entrada: 850 a 970
+                   PWM_MAX, PWM_MIN);  // faixa de saida: 255 a 80
 }
 
 /* 
@@ -162,21 +164,21 @@ int calculaPWM() { // aplica a lei de controle e devolve o PWM alvo, de 0 a 255:
 Quando a bomba sai do repouso, limita o PWM a uma reta que vai de 0 a 255 em 2 s
     */
 int aplicaRampa(int alvo) {
-  if (alvo == 0) { emRampa = false; return 0; }
+  if (alvo == 0) { emRampa = false; return 0; } // se a lei de controle pede desligar, desliga na hora e cancela a rampa
 
-  if (pwmAtual == 0 && !emRampa) {      // saindo do repouso
-    emRampa = true;
-    tRampa  = millis();
+  if (pwmAtual == 0 && !emRampa) {   // a bomba estava parada e agora deve ligar:
+    emRampa = true;                 // inicia a rampa
+    tRampa  = millis();            //e anota o instante de inicio
   }
 
-  if (emRampa) {
-    unsigned long dt = millis() - tRampa;
-    if (dt >= RAMPA_MS) { emRampa = false; return alvo; }
+  if (emRampa) { // durante a rampa:
+    unsigned long dt = millis() - tRampa; //   tempo decorrido desde o inicio
+    if (dt >= RAMPA_MS) { emRampa = false; return alvo; } //   passaram 2 s: rampa encerrada, vale o alvo
 
-    int limite = (int)((long)PWM_MAX * dt / RAMPA_MS);
-    return (limite < alvo) ? limite : alvo;
+    int limite = (int)((long)PWM_MAX * dt / RAMPA_MS); //   limite proporcional ao tempo: 255 x dt / 2000
+    return (limite < alvo) ? limite : alvo;  //   aplica o menor entre o limite e o alvo
   }
-  return alvo;
+  return alvo;  // fora da rampa, vale o alvo da lei de controle
 }
 
 // SINALIZACAO POR LED (RF4)
@@ -185,13 +187,13 @@ void atualizaLeds() {
   digitalWrite(ledVermelho, LOW);
 
   // 1) Sensor invalido -> amarelo
-  if (!leituraValida) {
-    digitalWrite(ledAmarelo, HIGH);
+  if (!leituraValida) { // sensor em falha ha mais de 10 s:
+    digitalWrite(ledAmarelo, HIGH); //   acende o amarelo
     return;
   }
 
   // 2) Nivel critico baixo -> vermelho constante
-  if (percentual < NIVEL_CRITICO) {
+  if (percentual < NIVEL_CRITICO) { // nivel abaixo de 10%:
     digitalWrite(ledVermelho, HIGH);
     return;
   }
@@ -209,19 +211,19 @@ void atualizaLeds() {
    anteriores, sem lcd.clear(), para nao piscar.
  */
 void atualizaLcd() {
-  if (!leituraValida) {
+  if (!leituraValida) { // sensor em falha: tela de aviso
     lcd.setCursor(0, 0); lcd.print("SENSOR INVALIDO ");
     lcd.setCursor(0, 1); lcd.print("Bomba desligada ");
     return;
   }
 
-  char l1[17], l2[17];
+  char l1[17], l2[17]; // buffers das duas linhas: 16 caracteres + o terminador '\0'
 
   int dInt  = (int)distanciaCm;                          // parte inteira da distancia
   int dDec  = (int)((distanciaCm - dInt) * 10);          // primeira casa decimal
   int volMl = (int)(volumeL * 1000.0 + 0.5);             // volume em mL (0 a 1500)
-  int pct   = (int)(percentual + 0.5);
-  int duty  = (int)((long)pwmAtual * 100 / 255);         // estado da ventoinha
+  int pct   = (int)(percentual + 0.5);                   // nivel arredondado para inteiro
+  int duty  = (int)((long)pwmAtual * 100 / 255);         // ciclo de trabalho da ventoinha em % (estado da bomba)
 
   sprintf(l1, "d:%2d.%dcm  %4dmL", dInt, dDec, volMl);
   sprintf(l2, "N:%3d%%   B:%3d%% ", pct, duty);
@@ -244,16 +246,16 @@ void setup() {
   // A serial e inicializada antes do display: se o display travar na inicializacao, as mensagens ainda saem e o diagnostico fica possivel.
   Serial.begin(9600);
 
-  pinMode(trigPin, OUTPUT);
-  pinMode(echoPin, INPUT);
-  pinMode(fanPin,  OUTPUT);
+  pinMode(trigPin, OUTPUT); // TRIG e saida: o Arduino dispara o sensor
+  pinMode(echoPin, INPUT); // ECHO e entrada: o Arduino le a resposta do sensor
+  pinMode(fanPin,  OUTPUT); // pino do PWM e saida
 
-  pinMode(ledAmarelo,  OUTPUT);
+  pinMode(ledAmarelo,  OUTPUT); // LEDs sao saidas
   pinMode(ledVermelho, OUTPUT);
 
-  lcd.begin(16, 2);
+  lcd.begin(16, 2);  // envia ao HD44780 a sequencia de inicializacao: 16 colunas, 2 linhas, modo de 4 bits
 
-  for (int i = 0; i < 5; i++) amostras[i] = DIST_VAZIO;
+  for (int i = 0; i < 5; i++) amostras[i] = DIST_VAZIO; // preenche a janela da mediana com "reservatorio vazio"
   analogWrite(fanPin, 0);        // garante a bomba parada na energizacao
 }
 
@@ -264,24 +266,24 @@ tSerial ) e um periodo. A cada volta, compara millis() com cada um e executa so 
 que venceram.
  */
 void loop() {
-  unsigned long agora = millis();
+  unsigned long agora = millis(); // tempo desde que o Arduino ligou, em ms
 
-  if (agora - tSensor >= PER_SENSOR) {
-    tSensor = agora;
+  if (agora - tSensor >= PER_SENSOR) { // passaram 100 ms desde a ultima leitura?
+    tSensor = agora;                   //   registra o instante desta execucao
     atualizaNivel();                          // le, valida, filtra, converte
-    pwmAtual = aplicaRampa(calculaPWM());     // lei de controle + rampa
-    analogWrite(fanPin, pwmAtual);
+    pwmAtual = aplicaRampa(calculaPWM());    // calcula o PWM pela lei de controle e aplica a rampa
+    analogWrite(fanPin, pwmAtual);          //gera o PWM no pino 9 -> MOSFET -> ventoinha
+  } 
+
+  atualizaLeds();                           
+
+  if (agora - tLcd >= PER_LCD) {  // passaram 250 ms desde a ultima atualizacao do display?
+    tLcd = agora; 
+    atualizaLcd();  //   reescreve as duas linhas
   }
 
-  atualizaLeds();                             // todo laco, para o pisca-pisca
-
-  if (agora - tLcd >= PER_LCD) {
-    tLcd = agora;
-    atualizaLcd();
-  }
-
-  if (agora - tSerial >= PER_SERIAL) {
+  if (agora - tSerial >= PER_SERIAL) { // passou 1 s desde a ultima telemetria?
     tSerial = agora;
-    enviaTelemetria();
+    enviaTelemetria();    //   envia uma linha pela serial
   }
 }
