@@ -35,6 +35,7 @@ const float DIST_CHEIO = ALTURA_SENSOR_CM - ALTURA_MAX_CM;   // ~5,9 cm
 const float DIST_VAZIO = ALTURA_SENSOR_CM;                   // 25 cm
 const float MARGEM_CM  = 2.0;
 
+//limiares de nivel
 const float NIVEL_CRITICO    = 10.0;   // abaixo disso: vermelho constante
 const float NIVEL_PLENA      = 85.0;   // ate aqui a bomba fica em 100%
 const float NIVEL_DESLIGA    = 97.0;   // acima daqui a bomba desliga
@@ -74,21 +75,22 @@ unsigned long tSensor = 0, tLcd = 0, tSerial = 0;
 // Os delayMicroseconds formam o pulso exigido pelo protocolo do HC-SR04:
 // somam 12 us e nao sao espera de temporizacao.
 // Retorna -1 quando nao ha eco dentro do timeout.
-float medirDistancia() {
+float medirDistancia() { // manda um pulso de 10 us no pino trig e e o sensor responde com um pulso no ECHO cujaduração é o tempo de ida e volta do som.
   digitalWrite(trigPin, LOW);
-  delayMicroseconds(2);
+  delayMicroseconds(2); //formam o pulso que o protocolo do sensor exige e somam 12 µs.
   digitalWrite(trigPin, HIGH);
-  delayMicroseconds(10);
+  delayMicroseconds(10); // formam opulso que o protocolo do sensor exige e somam 12 µs.
   digitalWrite(trigPin, LOW);
 
-  duracao = pulseIn(echoPin, HIGH, 30000);
+  // limite de 30 000 µs (cerca de 5 m); se o eco não voltar nesse tempo, afunção devolve −1.
+  duracao = pulseIn(echoPin, HIGH, 30000); 
 
   if (duracao == 0) return -1;          // sem eco
   return duracao * 0.0343 / 2;          // 343 m/s, ida e volta
 }
 
 // FILTRO DE MEDIANA  - Rejeita leituras isoladas erradas sem o atraso que uma media introduziria.
-float medianaAmostras() {
+float medianaAmostras() { // guarda as cinco últimas leituras boas, ordena uma cópia e devolve a do meio
   float c[5];
   for (int i = 0; i < 5; i++) c[i] = amostras[i];
 
@@ -103,9 +105,11 @@ float medianaAmostras() {
 
 /* 
    ATUALIZACAO DO NIVEL (RF1)
-   Le, valida, filtra e converte distancia em volume e percentual.
-   Leitura invalida nao substitui o ultimo valor bom; se a invalidez persistir
-   por 10 s, o sensor e declarado fora de servico.  */
+   1- Le a distancia e testa se e valida: tem eco e esta dentro da faixa fisica possivel
+   2- Se nao for valida, incrementa o contador de invalidasSeguidas; depois de 10 s sem leitura valida, o sensor e declarado fora de servico e declara leituraValida = false
+   3- Se for valida, reseta o contador de invalidasSeguidas, declara leituraValida = true, guarda a amostra e calcula a mediana das ultimas 5 amostras boas.
+   4- Converte: altura da agua = altura do sensor - distancia; volume = altura * area da base; percentual = volume / volume maximo * 100
+ */
 void atualizaNivel() {
   float d = medirDistancia();
 
@@ -137,12 +141,12 @@ void atualizaNivel() {
 
 /* 
    LEI DE CONTROLE (RF2)
-     0 a 85%    -> 100%, plena vazao
-     85 a 97%   -> reducao linear ate o piso minimo
+     0 a 85%    -> PWM 255, 100%, plena vazao
+     85 a 97%   -> map() linear de 255 ate 80
      acima 97%  -> 0%, desligada
-   Sem leitura valida o alvo e zero: na duvida, o estado seguro.
+     leitura invalida -> 0%, desligada
    */
-int calculaPWM() {
+int calculaPWM() { // aplica a lei de controle e devolve o PWM alvo, de 0 a 255:
   if (!leituraValida)              return 0;
   if (percentual >= NIVEL_DESLIGA) return 0;
   if (percentual <= NIVEL_PLENA)   return PWM_MAX;
@@ -155,8 +159,7 @@ int calculaPWM() {
 
 /* 
    RAMPA DE PARTIDA
-   Limita o PWM na saida do repouso, 2 s de 0 a 100%, evitando o acionamento
-   abrupto que numa bomba real provocaria golpe de ariete.
+Quando a bomba sai do repouso, limita o PWM a uma reta que vai de 0 a 255 em 2 s
     */
 int aplicaRampa(int alvo) {
   if (alvo == 0) { emRampa = false; return 0; }
@@ -195,15 +198,15 @@ void atualizaLeds() {
 
   // 3) Transbordo iminente -> vermelho piscando a 2 Hz
   if (percentual > NIVEL_TRANSBORDO && pwmAtual == 0) {
-    digitalWrite(ledVermelho, (millis() / 250) % 2);
+    digitalWrite(ledVermelho, (millis() / 250) % 2); //alterna entre 0 e 1 a cada 250 ms — ou seja, 2 piscadas por segundo.
   }
 }
 
 /* 
    DISPLAY (RF3)
    Quatro campos: distancia, volume, percentual e estado da ventoinha.
-   Linhas de largura fixa escritas por cima das anteriores, sem lcd.clear(),
-   para nao piscar. Inteiros, porque o sprintf do AVR nao formata float.
+   Monta duas linhas de exatamente 16 caracteres com sprintf e as escreve por cima das
+   anteriores, sem lcd.clear(), para nao piscar.
  */
 void atualizaLcd() {
   if (!leituraValida) {
@@ -227,7 +230,7 @@ void atualizaLcd() {
   lcd.setCursor(0, 1); lcd.print(l2);
 }
 
-// TELEMETRIA (RF5) - Uma linha por segundo: distancia, volume, percentual e estado da ventoinha.
+// TELEMETRIA (RF5) - Uma linha por segundo: distancia, , volume, nivel, PWM, ciclo e o estado do sensor
 void enviaTelemetria() {
   Serial.print("Dist: ");        Serial.print(distanciaCm, 1);
   Serial.print(" cm | Vol: ");   Serial.print(volumeL, 3);
@@ -238,7 +241,7 @@ void enviaTelemetria() {
 }
 
 void setup() {
-  // A serial vem primeiro: se o display travar na inicializacao, as mensagens ainda saem e o diagnostico fica possivel.
+  // A serial e inicializada antes do display: se o display travar na inicializacao, as mensagens ainda saem e o diagnostico fica possivel.
   Serial.begin(9600);
 
   pinMode(trigPin, OUTPUT);
@@ -256,8 +259,9 @@ void setup() {
 
 /* 
    LACO PRINCIPAL
-   Nenhuma espera bloqueante: cada tarefa roda na sua cadencia, comparando o
-   tempo decorrido com millis().
+Cada tarefa tem um instante da ultima execucao ( tSensor , tLcd ,
+tSerial ) e um periodo. A cada volta, compara millis() com cada um e executa so as
+que venceram.
  */
 void loop() {
   unsigned long agora = millis();
