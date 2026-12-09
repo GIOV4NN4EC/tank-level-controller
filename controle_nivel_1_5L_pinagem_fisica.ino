@@ -13,11 +13,11 @@ LiquidCrystal lcd(lcdRS, lcdEN, lcdD4, lcdD5, lcdD6, lcdD7); //// cria o objeto 
 // PWM fica em D9 porque esse pino eh atendido pelo Timer1: 
 //o Timer0 sustenta o millis() e nao pode ter a frequencia alterada, e o Timer2 e de 8 bits.
 
-const int ledAmarelo  = 6;   // sensor invalido
-const int ledVermelho = 10;  // nivel critico (fixo) / transbordo (piscando)
-const int trigPin     = 7;
-const int echoPin     = 8;
-const int fanPin      = 9;   // saida PWM que comanda o gate do MOSFET, e portanto a ventoinha
+const int ledAmarelo  = 6;  // sensor invalido
+const int ledVermelho = 10; // nivel critico (fixo) / transbordo (piscando)
+const int trigPin     = 7;  // saida do pulso de disparo do sensor ultrassonico (eh uma entrada do sensor, comandada pelo Arduino)
+const int echoPin     = 8;  // entrada do pulso de eco do sensor ultrassonico (eh uma saida do sensor, lida pelo Arduino)
+const int fanPin      = 9;  // saida PWM que comanda o gate do MOSFET, e portanto a ventoinha
 
 //GEOMETRIA DO RESERVATORIO (RF1) - formato cilindrico
 
@@ -61,7 +61,7 @@ float volumeL     = 0.0;
 float percentual  = 0.0;                // nivel em percentual da capacidade (0 a 100)
 int   pwmAtual    = 0;                  // valor de PWM aplicado neste momento a ventoinha (0 a 255)
 
-bool  leituraValida     = false;
+bool  leituraValida     = false;  // o sistema comeca em estado seguro, com bomba parada, sensor invalido e nivel 0%
 int   invalidasSeguidas = 0;
 
 float amostras[5];        // janela com as 5 ultimas leituras validas, usada pelo filtro de mediana
@@ -75,24 +75,25 @@ unsigned long tSensor = 0, tLcd = 0, tSerial = 0; // instante da ultima execucao
 // Os delayMicroseconds formam o pulso exigido pelo protocolo do HC-SR04:
 // somam 12 us e nao sao espera de temporizacao.
 // Retorna -1 quando nao ha eco dentro do timeout.
-float medirDistancia() { // manda um pulso de 10 us no pino trig e e o sensor responde com um pulso no ECHO cujaduração é o tempo de ida e volta do som.
+float medirDistancia() { // dispara o trig, mede o pulso do ECHO com pulseIn e converte em cms. Devolver -1 se nao houver eco dentro do timeout.
   digitalWrite(trigPin, LOW); // garante o TRIG em nivel baixo antes do pulso
   delayMicroseconds(2); // espera 2 us para estabilizar o nivel baixo
   digitalWrite(trigPin, HIGH); // inicia o pulso de disparo
   delayMicroseconds(10); // mantem o pulso por 10 us, como o HC-SR04 exige
   digitalWrite(trigPin, LOW); //// encerra o pulso; o sensor emite o ultrassom
 
-  duracao = pulseIn(echoPin, HIGH, 30000); // mede quanto tempo o ECHO fica em nivel alto, em us;
+    // mede o tempo de voo do ultrassom e devolve a duração em microssegundos (quanto tempo o ECHO fica em nivel alto). Se nao houver eco dentro do timeout, devolve 0.
+  duracao = pulseIn(echoPin, HIGH, 30000); // mede quanto tempo o ECHO fica em nivel alto;
                                            // desiste apos 30 000 us (~5 m) e devolve 0
 
   if (duracao == 0) return -1;          // sem eco dentro do limite: devolve -1 para sinalizar leitura invalida
-  return duracao * 0.0343 / 2;          // converte em cm: som a 343 m/s = 0,0343 cm/us; divide por 2 (ida e volta)
+  return duracao * 0.0343 / 2;          // converte velocidade do som em cm: som a 343 m/s = 0,0343 cm/us; divide por 2 (ida e volta)
 }
 
 // FILTRO DE MEDIANA  - Rejeita leituras isoladas erradas sem o atraso que uma media introduziria.
 float medianaAmostras() { // guarda as cinco últimas leituras boas, ordena uma cópia e devolve a do meio
   float c[5]; // copia local, para nao desordenar a janela original
-  for (int i = 0; i < 5; i++) c[i] = amostras[i]; //// copia as 5 amostras
+  for (int i = 0; i < 5; i++) c[i] = amostras[i]; // copia as 5 amostras
 
   for (int i = 1; i < 5; i++) {   // ordenacao por insercao: percorre a partir do 2o elemento
     float v = c[i]; // valor que sera inserido na posicao certa
@@ -127,7 +128,7 @@ void atualizaNivel() {
   leituraValida = true;  // o sensor volta a ser considerado confiavel
 
   amostras[idxAmostra] = d; // grava a leitura na janela da mediana
-  idxAmostra = (idxAmostra + 1) % 5;  // avanca a posicao; o % 5 volta a 0 depois do 4 (janela circular)
+  idxAmostra = (idxAmostra + 1) % 5;  // faz o indice voltar a 0 apos 4, para circular na janela, cada leitura nova sobrescreve a mais antiga
   distanciaCm = medianaAmostras(); // a distancia usada pelo sistema eh a mediana, nao a leitura crua
 
   float alturaAgua = ALTURA_SENSOR_CM - distanciaCm; // altura da coluna de agua = altura do sensor - distancia
@@ -154,7 +155,7 @@ int calculaPWM() { // aplica a lei de controle e devolve o PWM alvo, de 0 a 255:
   // Entre 85% e 97%: interpolacao linear de PWM_MAX (255) ate PWM_MIN (80).
   // O map() so trabalha com inteiros; multiplicar por 10 preserva uma casa decimal.
   // O fator 10 preserva uma casa decimal, ja que map() trabalha com inteiros.
-  return (int) map((long)(percentual * 10), // valor de entrada, ex.: 91,0% -> 910
+  return (int) map((long)(percentual * 10), // map interpola de 255 ate 80 entre 85 e 97%
                    (long)(NIVEL_PLENA * 10), (long)(NIVEL_DESLIGA * 10), // faixa de entrada: 850 a 970
                    PWM_MAX, PWM_MIN);  // faixa de saida: 255 a 80
 }
@@ -246,8 +247,10 @@ void setup() {
   // A serial e inicializada antes do display: se o display travar na inicializacao, as mensagens ainda saem e o diagnostico fica possivel.
   Serial.begin(9600);
 
-  pinMode(trigPin, OUTPUT); // TRIG e saida: o Arduino dispara o sensor
-  pinMode(echoPin, INPUT); // ECHO e entrada: o Arduino le a resposta do sensor
+  // Define se o pino eh entrada ou saida. O pino do PWM tambem precisa ser definido como saida.
+
+  pinMode(trigPin, OUTPUT); // TRIG eh saida: o Arduino dispara o sensor
+  pinMode(echoPin, INPUT); // ECHO eh entrada: o Arduino le a resposta do sensor
   pinMode(fanPin,  OUTPUT); // pino do PWM e saida
 
   pinMode(ledAmarelo,  OUTPUT); // LEDs sao saidas
@@ -262,8 +265,10 @@ void setup() {
 /* 
    LACO PRINCIPAL
 Cada tarefa tem um instante da ultima execucao ( tSensor , tLcd ,
-tSerial ) e um periodo. A cada volta, compara millis() com cada um e executa so as
-que venceram.
+tSerial ) e um periodo. A cada volta, o loop le o millis() uma vez e executa so as tarefas cujo periodo ja passou. As demais tarefas esperam a proxima volta do loop, sem bloquear o programa.
+   1) Leitura do sensor e controle da bomba a cada 100 ms
+   2) Atualizacao do display a cada 250 ms
+   3) Telemetria a cada 1 s
  */
 void loop() {
   unsigned long agora = millis(); // tempo desde que o Arduino ligou, em ms
