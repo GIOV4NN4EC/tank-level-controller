@@ -9,9 +9,7 @@ Protótipo em Arduino que mede o nível de um reservatório por ultrassom, mostr
 ---
 **Professor:** Erick Barboza
 
-## Funcionamento do projeto explicado em vídeo
-
-[Explicação do funcionamento a partir do circuito montado:](https://drive.google.com/file/d/1XrT_9dqU5xuDKbU0jD55kezB2cRZnH9i/view?usp=vids_web)
+[## Explicação do funcionamento a partir do circuito montado](https://drive.google.com/file/d/1XrT_9dqU5xuDKbU0jD55kezB2cRZnH9i/view?usp=vids_web)
 
 ## O problema
 
