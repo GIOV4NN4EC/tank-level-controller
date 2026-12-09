@@ -1,13 +1,13 @@
 
 #include <LiquidCrystal.h>
 
-const int lcdRS = 12;   // pino  4 do LCD
-const int lcdEN = 11;   // pino  6 do LCD
-const int lcdD4 = 5;    // pino 11 do LCD
-const int lcdD5 = 4;    // pino 12 do LCD
-const int lcdD6 = 3;    // pino 13 do LCD
-const int lcdD7 = 2;    // pino 14 do LCD
-LiquidCrystal lcd(lcdRS, lcdEN, lcdD4, lcdD5, lcdD6, lcdD7);
+const int lcdRS = 12;   // pino 12 do Arduino -> pino 4 do LCD (isso eh um comando ou um caractere? RS: 0 = comando, 1 = caractere)
+const int lcdEN = 11;   // pino 11 do Arduino -> pino 6 do LCD (posso ler agora? Enable: pulso que faz o LCD ler os dados)
+const int lcdD4 = 5;    // pino 5 do Arduino  -> pino 11 do LCD (bit de dado D4)
+const int lcdD5 = 4;    // pino 4 do Arduino  -> pino 12 do LCD (bit de dado D5)
+const int lcdD6 = 3;    // pino 3 do Arduino  -> pino 13 do LCD (bit de dado D6)
+const int lcdD7 = 2;    // pino 2 do Arduino  -> pino 14 do LCD (bit de dado D7)
+LiquidCrystal lcd(lcdRS, lcdEN, lcdD4, lcdD5, lcdD6, lcdD7); //// cria o objeto do display; a ordem exigida eh RS, EN, D4, D5, D6, D7
 
 // LEDs ficam em D6 e D10 porque D2 a D5 estao ocupados pelos dados do LCD.
 // PWM fica em D9 porque esse pino eh atendido pelo Timer1: 
@@ -17,7 +17,7 @@ const int ledAmarelo  = 6;   // sensor invalido
 const int ledVermelho = 10;  // nivel critico (fixo) / transbordo (piscando)
 const int trigPin     = 7;
 const int echoPin     = 8;
-const int fanPin      = 9;   // saida PWM para o gate do MOSFET
+const int fanPin      = 9;   // saida PWM que comanda o gate do MOSFET, e portanto a ventoinha
 
 //GEOMETRIA DO RESERVATORIO (RF1) - formato cilindrico
 
@@ -31,9 +31,9 @@ const float ALTURA_MAX_CM = VOLUME_MAX_L * 1000.0 / AREA_BASE_CM2;            //
 
 
   // FAIXA FISICA VALIDA PARA A LEITURA (Leitura fora desta faixa nao corresponde a nenhum nivel possivel)
-const float DIST_CHEIO = ALTURA_SENSOR_CM - ALTURA_MAX_CM;   // ~5,9 cm
-const float DIST_VAZIO = ALTURA_SENSOR_CM;                   // 25 cm
-const float MARGEM_CM  = 2.0;
+const float DIST_CHEIO = ALTURA_SENSOR_CM - ALTURA_MAX_CM;   // distancia lida com o reservatorio cheio: 25 - 19,10 = ~5,9 cm
+const float DIST_VAZIO = ALTURA_SENSOR_CM;                   // distancia lida com o reservatorio vazio: 25 cm (o fundo)
+const float MARGEM_CM  = 2.0;                                // tolerancia nas duas pontas: faixa valida de 3,9 a 27 cm
 
 //limiares de nivel
 const float NIVEL_CRITICO    = 10.0;   // abaixo disso: vermelho constante
@@ -41,8 +41,8 @@ const float NIVEL_PLENA      = 85.0;   // ate aqui a bomba fica em 100%
 const float NIVEL_DESLIGA    = 97.0;   // acima daqui a bomba desliga
 const float NIVEL_TRANSBORDO = 99.0;   // acima disso, com a bomba parada: vermelho piscando
 
-const int PWM_MIN = 80;   // piso: abaixo disso o atuador nao mantem rotacao.
-const int PWM_MAX = 255;
+const int PWM_MIN = 80;   // piso do PWM (~31%): abaixo disso a ventoinha nao tem torque para girar (abaixo de certa tensão, o motor não gira)
+const int PWM_MAX = 255;  // teto do PWM (100%): acima disso, a ventoinha ja esta em plena velocidade
 
 const unsigned long RAMPA_MS = 2000;   // partida  da bomba em rampa, de 0 a 100% em 2 s
 
@@ -51,15 +51,15 @@ const int INVALIDAS_PARA_FALHA = 100; //sao 100 leituras invalidas seguidas, uma
 
 // PERIODOS DAS TAREFAS (escalonamento por millis, sem espera bloqueante)
 
-const unsigned long PER_SENSOR = 100;
-const unsigned long PER_LCD    = 250;
-const unsigned long PER_SERIAL = 1000;   // RF5
+const unsigned long PER_SENSOR = 100;   // leitura do sensor e controle da bomba a cada 100 ms
+const unsigned long PER_LCD    = 250;   // atualizacao do display a cada 250 ms (4 vezes por segundo)
+const unsigned long PER_SERIAL = 1000;  // telemetria a cada 1 s (RF5)
 
-long  duracao;
-float distanciaCm = DIST_VAZIO;
+long  duracao;                          // tempo do pulso de eco, em microssegundos
+float distanciaCm = DIST_VAZIO;         // distancia filtrada ate a superficie; comeca como "vazio"
 float volumeL     = 0.0;
-float percentual  = 0.0;
-int   pwmAtual    = 0;
+float percentual  = 0.0;                // nivel em percentual da capacidade (0 a 100)
+int   pwmAtual    = 0;                  // valor de PWM aplicado neste momento a ventoinha (0 a 255)
 
 bool  leituraValida     = false;
 int   invalidasSeguidas = 0;
